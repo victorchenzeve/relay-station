@@ -1,12 +1,18 @@
 {
   "unit": "cents",
-  "note": "price 是占位值：图片按张，视频按任务。上线前按上游实际成本加价后再填。",
+  "note": "首次启动时导入数据库，之后在管理后台改价格。数值是占位，上线前按上游成本加价后再填。",
   "models": [
-    {"id": "doubao-seedream-5-0-pro-260628", "upstream": "ark", "kind": "image", "price": 30},
-    {"id": "doubao-seedream-5-0-260128", "upstream": "ark", "kind": "image", "price": 15},
-    {"id": "doubao-seedream-4-5-251128", "upstream": "ark", "kind": "image", "price": 20},
-    {"id": "doubao-seedance-2-5-260628", "upstream": "ark", "kind": "video", "price": 400},
-    {"id": "doubao-seedance-2-0", "upstream": "ark", "kind": "video", "price": 300},
-    {"id": "qwen-image-3.0-pro", "upstream": "dashscope", "kind": "image", "price": 25}
+    {"id": "doubao-seedream-5-0-pro-260628", "upstream": "ark", "kind": "image",
+     "pricing": {"per": "image", "base": 30, "default_tier": "2K", "tiers": {"1K": 1, "2K": 1, "4K": 2}}},
+    {"id": "doubao-seedream-5-0-260128", "upstream": "ark", "kind": "image",
+     "pricing": {"per": "image", "base": 15, "default_tier": "2K", "tiers": {"1K": 1, "2K": 1, "4K": 2}}},
+    {"id": "doubao-seedream-4-5-251128", "upstream": "ark", "kind": "image",
+     "pricing": {"per": "image", "base": 20, "default_tier": "2K", "tiers": {"1K": 1, "2K": 1, "4K": 2}}},
+    {"id": "doubao-seedance-2-5-260628", "upstream": "ark", "kind": "video",
+     "pricing": {"per": "second", "rates": {"480p": 40, "720p": 80}, "default_resolution": "720p", "default_seconds": 5, "max_seconds": 30}},
+    {"id": "doubao-seedance-2-0", "upstream": "ark", "kind": "video",
+     "pricing": {"per": "second", "rates": {"480p": 30, "720p": 60, "1080p": 120}, "default_resolution": "720p", "default_seconds": 5, "max_seconds": 12}},
+    {"id": "qwen-image-3.0-pro", "upstream": "dashscope", "kind": "image",
+     "pricing": {"per": "image", "base": 25, "default_tier": "1K", "tiers": {"1K": 1, "2K": 1.5, "4K": 3}}}
   ]
 }

@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>中转站控制台</title>
+<style>
+  :root { --bg:#f6f6f4; --card:#fff; --text:#1d1d1b; --muted:#6b6b66; --line:#e3e2dd; --accent:#2f6f5e;
+          --accent-text:#fff; --ok:#2f7a3e; --bad:#b3402e; --field:#fbfbfa; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#161615; --card:#1f1f1d; --text:#ecebe6; --muted:#a09f98; --line:#34332f; --accent:#6fb7a1;
+            --accent-text:#10201b; --ok:#7cc48b; --bad:#e88a78; --field:#262624; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font:14px/1.6 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif; }
+  header { display:flex; align-items:center; gap:12px; padding:14px 16px; border-bottom:1px solid var(--line);
+           background:var(--card); flex-wrap:wrap; }
+  header h1 { font-size:17px; margin:0; flex:1; }
+  main { max-width:1000px; margin:0 auto; padding:20px 16px 60px; }
+  nav { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:16px; }
+  nav button { background:transparent; color:var(--text); border:1px solid var(--line); }
+  nav button.on { background:var(--accent); color:var(--accent-text); border-color:var(--accent); }
+  section { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px; margin-bottom:16px; }
+  h2 { font-size:15px; margin:0 0 12px; }
+  label { display:block; font-size:12px; color:var(--muted); margin:8px 0 3px; }
+  input, select, textarea { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:8px;
+         background:var(--field); color:var(--text); font:inherit; }
+  textarea { font:12px/1.5 ui-monospace,Consolas,monospace; min-height:70px; }
+  button { padding:7px 14px; border:0; border-radius:8px; background:var(--accent); color:var(--accent-text);
+           font:inherit; font-weight:600; cursor:pointer; }
+  button.ghost { background:transparent; color:var(--accent); border:1px solid var(--line); font-weight:500; }
+  button.danger { background:transparent; color:var(--bad); border:1px solid var(--line); font-weight:500; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; }
+  .row > * { flex:1 1 140px; }
+  .row > button { flex:0 0 auto; }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; }
+  .stat { border:1px solid var(--line); border-radius:10px; padding:12px; }
+  .stat b { display:block; font-size:22px; }
+  .stat span { color:var(--muted); font-size:12px; }
+  .tbl { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:500; white-space:nowrap; }
+  td .acts { display:flex; gap:6px; flex-wrap:wrap; }
+  .muted { color:var(--muted); }
+  .ok { color:var(--ok); } .bad { color:var(--bad); }
+  .key { font:13px ui-monospace,Consolas,monospace; word-break:break-all; background:var(--field);
+         padding:8px; border-radius:8px; border:1px dashed var(--line); }
+  #toast { position:fixed; left:50%; bottom:20px; transform:translateX(-50%); background:var(--text); color:var(--bg);
+           padding:8px 14px; border-radius:8px; display:none; max-width:90vw; }
+  .auth { max-width:380px; margin:60px auto; }
+</style>
+</head>
+<body>
+<header><h1>中转站控制台</h1><span id="who" class="muted"></span><button id="logout" class="ghost" hidden>退出</button></header>
+<main id="app"></main>
+<div id="toast"></div>
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (v) => String(v ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const yuan = (c) => (c / 100).toFixed(2);
+const when = (t) => t ? new Date(t * 1000).toLocaleString() : "";
+let token = null; try { token = localStorage.getItem("relay_session"); } catch {}
+let me = null, tab = "overview";
+
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 3500); }
+
+async function api(method, path, body) {
+  const r = await fetch(path, { method, headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) },
+    body: body ? JSON.stringify(body) : undefined });
+  const text = await r.text(); let data; try { data = JSON.parse(text); } catch { data = { detail: text }; }
+  if (r.status === 401 && path !== "/v1/login") { setToken(null); render(); }
+  if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail || data.error || data));
+  return data;
+}
+function setToken(t) { token = t; try { t ? localStorage.setItem("relay_session", t) : localStorage.removeItem("relay_session"); } catch {} }
+const guard = (fn) => async (...a) => { try { await fn(...a); } catch (e) { toast("出错：" + e.message); } };
+
+// ---------- 登录 / 注册 ----------
+function renderAuth() {
+  $("#who").textContent = ""; $("#logout").hidden = true;
+  $("#app").innerHTML = `<section class="auth"><h2>登录</h2>
+    <label>邮箱</label><input id="em" type="email" autocomplete="username">
+    <label>密码</label><input id="pw" type="password" autocomplete="current-password">
+    <div class="row" style="margin-top:14px"><button id="bl">登录</button><button id="br" class="ghost">注册新账号</button></div>
+    <p class="muted" style="margin-top:12px">第一个注册的账号自动成为管理员。注册后会拿到第一把 API 密钥（只显示一次）。</p>
+    <div id="newkey"></div></section>`;
+  $("#bl").onclick = guard(async () => { setToken((await api("POST", "/v1/login", { email: $("#em").value, password: $("#pw").value })).session); render(); });
+  $("#br").onclick = guard(async () => {
+    const r = await api("POST", "/v1/register", { email: $("#em").value, password: $("#pw").value });
+    setToken(r.session);
+    alertKey(r.api_key); render();
+  });
+}
+let pendingKey = null;
+function alertKey(k) { pendingKey = k; }
+
+// ---------- 主界面 ----------
+const USER_TABS = [["overview", "概览"], ["keys", "API 密钥"], ["usage", "用量"], ["pay", "充值"], ["docs", "接入说明"]];
+const ADMIN_TABS = [["channels", "渠道"], ["models", "模型与价格"], ["users", "用户"], ["stats", "统计"]];
+
+async function render() {
+  if (!token) return renderAuth();
+  try { me = await api("GET", "/v1/me"); } catch { return renderAuth(); }
+  $("#who").textContent = `${me.email}${me.role === "admin" ? "（管理员）" : ""} · 余额 ${yuan(me.balance)} 元`;
+  $("#logout").hidden = false;
+  const tabs = USER_TABS.concat(me.role === "admin" ? ADMIN_TABS : []);
+  $("#app").innerHTML = `<nav>${tabs.map(([k, n]) => `<button data-t="${k}" class="${k === tab ? "on" : ""}">${n}</button>`).join("")}</nav><div id="view"></div>`;
+  document.querySelectorAll("nav button").forEach(b => b.onclick = () => { tab = b.dataset.t; render(); });
+  await guard(VIEWS[tab] || VIEWS.overview)();
+}
+$("#logout").onclick = guard(async () => { await api("POST", "/v1/logout").catch(() => {}); setToken(null); render(); });
+
+const VIEWS = {
+  async overview() {
+    const [{ items }, { models }] = await Promise.all([api("GET", "/v1/usage?limit=200"), api("GET", "/v1/models")]);
+    const spent = items.filter(i => i.model).reduce((s, i) => s - i.delta, 0);
+    $("#view").innerHTML = `${pendingKey ? `<section><h2>你的第一把 API 密钥（只显示这一次，请复制保存）</h2><div class="key">${esc(pendingKey)}</div></section>` : ""}
+      <section><div class="stats">
+        <div class="stat"><span>余额</span><b>${yuan(me.balance)} 元</b></div>
+        <div class="stat"><span>最近 200 条记录里的消费</span><b>${yuan(spent)} 元</b></div>
+        <div class="stat"><span>可用模型</span><b>${models.length}</b></div></div></section>
+      <section><h2>模型与价格</h2><div class="tbl"><table><tr><th>模型</th><th>类型</th><th>上游</th><th>价格</th></tr>
+      ${models.map(m => `<tr><td>${esc(m.id)}</td><td>${m.kind === "image" ? "图片" : "视频"}</td><td>${esc(m.upstream)}</td><td>${esc(m.price_text)}</td></tr>`).join("")}</table></div></section>`;
+    pendingKey = null;
+  },
+  async keys() {
+    const { keys } = await api("GET", "/v1/keys");
+    $("#view").innerHTML = `<section><h2>新建密钥</h2><div class="row"><input id="kd" placeholder="说明，比如：笔记本"><button id="kc">新建</button></div><div id="kn"></div></section>
+      <section><h2>我的密钥</h2><div class="tbl"><table><tr><th>ID</th><th>密钥</th><th>说明</th><th>创建时间</th><th>状态</th><th></th></tr>
+      ${keys.map(k => `<tr><td>${esc(k.id)}</td><td>${esc(k.hint)}</td><td>${esc(k.description)}</td><td>${when(k.created)}</td>
+        <td class="${k.revoked ? "bad" : "ok"}">${k.revoked ? "已吊销" : "有效"}</td>
+        <td>${k.revoked ? "" : `<button class="danger" data-rv="${esc(k.id)}">吊销</button>`}</td></tr>`).join("")}</table></div></section>`;
+    $("#kc").onclick = guard(async () => { const r = await api("POST", "/v1/keys", { description: $("#kd").value });
+      await VIEWS.keys(); $("#kn").innerHTML = `<p>新密钥（只显示这一次）：</p><div class="key">${esc(r.api_key)}</div>`; });
+    document.querySelectorAll("[data-rv]").forEach(b => b.onclick = guard(async () => {
+      if (!confirm("吊销后用这把密钥的程序会立刻失效，确定？")) return;
+      await api("DELETE", "/v1/keys/" + b.dataset.rv); VIEWS.keys(); }));
+  },
+  async usage() {
+    const { items } = await api("GET", "/v1/usage?limit=500");
+    $("#view").innerHTML = `<section><h2>收支明细（最近 500 条）</h2><div class="tbl"><table><tr><th>时间</th><th>金额（元）</th><th>模型</th><th>说明</th></tr>
+      ${items.map(i => `<tr><td>${when(i.ts)}</td><td class="${i.delta < 0 ? "bad" : "ok"}">${i.delta > 0 ? "+" : ""}${yuan(i.delta)}</td><td>${esc(i.model || "")}</td><td class="muted">${esc(i.reason)}</td></tr>`).join("")}</table></div></section>`;
+  },
+  async pay() {
+    const [{ providers }, { orders }] = await Promise.all([api("GET", "/v1/pay/providers"), api("GET", "/v1/pay/orders")]);
+    const names = { mock: "模拟支付（开发用）" };
+    $("#view").innerHTML = `<section><h2>充值</h2>
+      ${providers.length ? `<div class="row"><div><label>金额（元）</label><input id="pa" type="number" min="1" value="10"></div>
+      <div><label>支付方式</label><select id="pp">${providers.map(p => `<option value="${p}">${names[p] || p}</option>`).join("")}</select></div>
+      <button id="pc">去支付</button></div>` : `<p class="muted">还没开通在线支付，请联系管理员充值。</p>`}</section>
+      <section><h2>我的订单</h2><div class="tbl"><table><tr><th>订单号</th><th>金额（元）</th><th>方式</th><th>状态</th><th>时间</th></tr>
+      ${orders.map(o => `<tr><td>${esc(o.id)}</td><td>${yuan(o.amount)}</td><td>${esc(names[o.provider] || o.provider)}</td>
+        <td class="${o.status === "paid" ? "ok" : "muted"}">${o.status === "paid" ? "已支付" : "待支付"}</td><td>${when(o.created)}</td></tr>`).join("")}</table></div>
+      <button class="ghost" id="pr" style="margin-top:10px">刷新</button></section>`;
+    if ($("#pc")) $("#pc").onclick = guard(async () => {
+      const r = await api("POST", "/v1/pay/orders", { amount: Math.round(parseFloat($("#pa").value) * 100), provider: $("#pp").value });
+      window.open(r.pay_url, "_blank", "noopener"); toast("已打开付款页面，付完回来点刷新"); VIEWS.pay(); });
+    $("#pr").onclick = () => render();
+  },
+  async docs() {
+    const base = location.origin;
+    $("#view").innerHTML = `<section><h2>OpenAI 兼容接口</h2><p class="muted">用 API 密钥（sk- 开头）放在 Authorization: Bearer 里。</p>
+<pre class="key">curl ${esc(base)}/v1/images/generations \\
+  -H "Authorization: Bearer sk-..." -H "Content-Type: application/json" \\
+  -d '{"model":"doubao-seedream-5-0-260128","prompt":"雪山湖泊日落","n":1,"size":"2K"}'
+
+# 视频：先建任务，再查状态，完成后取文件
+curl ${esc(base)}/v1/videos -H "Authorization: Bearer sk-..." -H "Content-Type: application/json" \\
+  -d '{"model":"doubao-seedance-2-0","prompt":"一只猫弹钢琴","seconds":5,"size":"720p"}'
+curl ${esc(base)}/v1/videos/&lt;id&gt; -H "Authorization: Bearer sk-..."
+curl -L ${esc(base)}/v1/videos/&lt;id&gt;/content -H "Authorization: Bearer sk-..." -o out.mp4</pre></section>
+<section><h2>原生格式</h2><p>火山方舟：<code>${esc(base)}/ark/api/v3</code>　阿里百炼：<code>${esc(base)}/dashscope/api/v1</code><br>
+<span class="muted">请求和返回格式与官方一致，只需把地址和密钥换成本站的。</span></p></section>`;
+  },
+
+  // ---------- 管理 ----------
+  async channels() {
+    const { channels } = await api("GET", "/v1/admin/channels");
+    const now = Date.now() / 1000;
+    $("#view").innerHTML = `<section><h2>添加渠道</h2>
+      <div class="row"><div><label>名称</label><input id="cn" placeholder="方舟-主账号"></div>
+      <div><label>上游</label><select id="cu"><option value="ark">火山方舟</option><option value="dashscope">阿里百炼</option></select></div>
+      <div><label>上游 API Key</label><input id="ck" type="password" autocomplete="off"></div></div>
+      <div class="row"><div><label>服务的模型（逗号分隔，* 表示全部）</label><input id="cm" value="*"></div>
+      <div><label>权重</label><input id="cw" type="number" value="1" min="1"></div>
+      <div><label>优先级（大的先用）</label><input id="cp" type="number" value="0"></div>
+      <div><label>接口地址（可空，用默认）</label><input id="cb"></div><button id="cadd">添加</button></div>
+      <p class="muted">同一上游配多个渠道时：优先级高的先用，同优先级按权重分流；某个渠道出错（网络、限流、5xx、密钥失效）会自动冷却并换下一个。</p></section>
+      <section><h2>渠道列表</h2><div class="tbl"><table><tr><th>ID</th><th>名称</th><th>上游</th><th>模型</th><th>权重/优先级</th><th>密钥</th><th>状态</th><th>调用</th><th></th></tr>
+      ${channels.map(c => {
+        const cooling = c.cooldown_until > now;
+        const st = !c.enabled ? `<span class="muted">已停用</span>` : cooling ? `<span class="bad">冷却中（${Math.ceil(c.cooldown_until - now)}s）</span>` : `<span class="ok">正常</span>`;
+        return `<tr><td>${c.id}</td><td>${esc(c.name)}</td><td>${esc(c.upstream)}</td><td>${esc(c.models)}</td><td>${c.weight} / ${c.priority}</td>
+        <td>${esc(c.api_key_hint)}</td><td>${st}${c.last_error ? `<div class="muted" title="${esc(c.last_error)}">${esc(c.last_error.slice(0, 40))}</div>` : ""}</td>
+        <td>${c.used_count}</td><td><div class="acts"><button class="ghost" data-test="${c.id}">测试</button>
+        <button class="ghost" data-tog="${c.id}" data-en="${c.enabled}">${c.enabled ? "停用" : "启用"}</button>
+        <button class="danger" data-del="${c.id}">删除</button></div></td></tr>`; }).join("")}</table></div></section>`;
+    $("#cadd").onclick = guard(async () => {
+      await api("POST", "/v1/admin/channels", { name: $("#cn").value || $("#cu").value, upstream: $("#cu").value, api_key: $("#ck").value,
+        models: $("#cm").value, weight: +$("#cw").value, priority: +$("#cp").value, base_url: $("#cb").value });
+      toast("已添加"); VIEWS.channels(); });
+    document.querySelectorAll("[data-test]").forEach(b => b.onclick = guard(async () => {
+      b.disabled = true; const r = await api("POST", `/v1/admin/channels/${b.dataset.test}/test`); b.disabled = false;
+      toast((r.ok ? "可用：" : "不可用：") + r.detail); }));
+    document.querySelectorAll("[data-tog]").forEach(b => b.onclick = guard(async () => {
+      await api("PATCH", `/v1/admin/channels/${b.dataset.tog}`, { enabled: b.dataset.en !== "1" }); VIEWS.channels(); }));
+    document.querySelectorAll("[data-del]").forEach(b => b.onclick = guard(async () => {
+      if (!confirm("删除这个渠道？")) return; await api("DELETE", `/v1/admin/channels/${b.dataset.del}`); VIEWS.channels(); }));
+  },
+  async models() {
+    const { models } = await api("GET", "/v1/admin/models");
+    const row = (m, isNew) => `<tr><td>${isNew ? `<input data-f="id" placeholder="模型 ID">` : esc(m.id)}</td>
+      <td><select data-f="upstream">${["ark", "dashscope"].map(u => `<option ${m.upstream === u ? "selected" : ""}>${u}</option>`).join("")}</select></td>
+      <td><select data-f="kind">${["image", "video"].map(k => `<option ${m.kind === k ? "selected" : ""}>${k}</option>`).join("")}</select></td>
+      <td><textarea data-f="pricing">${esc(JSON.stringify(m.pricing))}</textarea></td>
+      <td><input type="checkbox" data-f="enabled" ${m.enabled ? "checked" : ""}></td>
+      <td><div class="acts"><button data-save="${esc(m.id || "")}">保存</button>${isNew ? "" : `<button class="danger" data-mdel="${esc(m.id)}">删除</button>`}</div></td></tr>`;
+    $("#view").innerHTML = `<section><h2>模型与价格</h2><p class="muted">价格单位是“分”。图片：<code>{"per":"image","base":15,"default_tier":"2K","tiers":{"1K":1,"2K":1,"4K":2}}</code>，按张 × 分辨率档系数。
+      视频：<code>{"per":"second","rates":{"480p":30,"720p":60},"default_resolution":"720p","default_seconds":5,"max_seconds":12}</code>，按秒 × 分辨率单价。</p>
+      <div class="tbl"><table><tr><th>模型</th><th>上游</th><th>类型</th><th>计价</th><th>上架</th><th></th></tr>
+      ${models.map(m => row(m, false)).join("")}${row({ upstream: "ark", kind: "image", enabled: 1, pricing: { per: "image", base: 10, default_tier: "2K", tiers: { "1K": 1, "2K": 1, "4K": 2 } } }, true)}</table></div></section>`;
+    document.querySelectorAll("[data-save]").forEach(b => b.onclick = guard(async () => {
+      const tr = b.closest("tr"); const f = (n) => tr.querySelector(`[data-f="${n}"]`);
+      const id = b.dataset.save || f("id").value.trim(); if (!id) throw new Error("填模型 ID");
+      let p; try { p = JSON.parse(f("pricing").value); } catch { throw new Error("计价不是合法 JSON"); }
+      await api("PUT", "/v1/admin/models/" + encodeURIComponent(id), { upstream: f("upstream").value, kind: f("kind").value, pricing: p, enabled: f("enabled").checked });
+      toast("已保存"); VIEWS.models(); }));
+    document.querySelectorAll("[data-mdel]").forEach(b => b.onclick = guard(async () => {
+      if (!confirm("删除这个模型？")) return; await api("DELETE", "/v1/admin/models/" + encodeURIComponent(b.dataset.mdel)); VIEWS.models(); }));
+  },
+  async users() {
+    const { users } = await api("GET", "/v1/admin/users");
+    $("#view").innerHTML = `<section><h2>用户</h2><div class="tbl"><table><tr><th>ID</th><th>邮箱</th><th>角色</th><th>余额（元）</th><th>注册时间</th><th>手动充值（元）</th><th></th></tr>
+      ${users.map(u => `<tr><td>${u.id}</td><td>${esc(u.email)}${u.disabled ? ' <span class="bad">已停用</span>' : ""}</td><td>${u.role === "admin" ? "管理员" : "用户"}</td>
+        <td>${yuan(u.balance)}</td><td>${when(u.created)}</td>
+        <td><div class="row"><input type="number" data-amt="${u.id}" placeholder="可填负数扣减"><button class="ghost" data-top="${esc(u.email)}" data-id="${u.id}">充值</button></div></td>
+        <td><div class="acts"><button class="ghost" data-dis="${u.id}" data-v="${u.disabled ? 0 : 1}">${u.disabled ? "启用" : "停用"}</button>
+        <button class="ghost" data-role="${u.id}" data-r="${u.role === "admin" ? "user" : "admin"}">${u.role === "admin" ? "设为用户" : "设为管理员"}</button></div></td></tr>`).join("")}</table></div></section>`;
+    document.querySelectorAll("[data-top]").forEach(b => b.onclick = guard(async () => {
+      const v = parseFloat($(`[data-amt="${b.dataset.id}"]`).value); if (!v) throw new Error("填金额");
+      await api("POST", "/v1/admin/topup", { email: b.dataset.top, amount: Math.round(v * 100) }); toast("已充值"); VIEWS.users(); }));
+    document.querySelectorAll("[data-dis]").forEach(b => b.onclick = guard(async () => {
+      await api("PATCH", `/v1/admin/users/${b.dataset.dis}`, { disabled: b.dataset.v === "1" }); VIEWS.users(); }));
+    document.querySelectorAll("[data-role]").forEach(b => b.onclick = guard(async () => {
+      await api("PATCH", `/v1/admin/users/${b.dataset.role}`, { role: b.dataset.r }); VIEWS.users(); }));
+  },
+  async stats() {
+    const s = await api("GET", "/v1/admin/stats?days=7");
+    $("#view").innerHTML = `<section><h2>最近 7 天</h2><div class="stats">
+      <div class="stat"><span>用户数</span><b>${s.users}</b></div>
+      <div class="stat"><span>模型消费（扣减退款后）</span><b>${yuan(s.revenue)} 元</b></div>
+      <div class="stat"><span>在线充值到账</span><b>${yuan(s.paid_orders)} 元</b></div></div></section>
+      <section><h2>按模型</h2><div class="tbl"><table><tr><th>模型</th><th>调用次数</th><th>净消费（元）</th></tr>
+      ${s.per_model.map(m => `<tr><td>${esc(m.model)}</td><td>${m.calls}</td><td>${yuan(m.net || 0)}</td></tr>`).join("")}</table></div></section>`;
+  },
+};
+render();
+</script>
+</body>
+</html>

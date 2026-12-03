@@ -115,4 +115,111 @@ codes = [httpx.post(f"{ARK}/images/generations", headers=H, json={"model": "doub
          "prompt": "x"}).status_code for _ in range(25)]
 check("限流 429 生效", 429 in codes)
 
+# ======================= v0.3 新功能 =======================
+M = os.environ.get("MOCK", "http://127.0.0.1:9100")
+
+
+def new_user(email, credit=5000):
+    r = httpx.post(f"{B}/v1/register", json={"email": email}).json()
+    topup(email, credit)
+    return {"Authorization": f"Bearer {r['api_key']}"}
+
+
+# ---- 账户：密码登录、管理员权限 ----
+rp = httpx.post(f"{B}/v1/register", json={"email": "pw@example.com", "password": "secret-123"}).json()
+check("第一个用户自动是管理员，后面的是普通用户", r["role"] == "admin" and rp["role"] == "user")
+check("密码注册直接拿到登录会话", httpx.get(f"{B}/v1/me", headers={"Authorization": f"Bearer {rp['session']}"}).status_code == 200)
+check("密码错误 401", httpx.post(f"{B}/v1/login", json={"email": "pw@example.com", "password": "wrong-pass"}).status_code == 401)
+sess = httpx.post(f"{B}/v1/login", json={"email": "pw@example.com", "password": "secret-123"}).json()["session"]
+HS = {"Authorization": f"Bearer {sess}"}
+check("普通用户进不了管理接口", httpx.get(f"{B}/v1/admin/channels", headers=HS).status_code == 403)
+check("管理员能看渠道列表，密钥被打码", all("api_key" not in c for c in
+      httpx.get(f"{B}/v1/admin/channels", headers=H).json()["channels"]))
+
+# ---- OpenAI 兼容：图片 + 按分辨率计价 ----
+U1 = new_user("oai@example.com")  # 100 + 5000 = 5100
+o = httpx.post(f"{B}/v1/images/generations", headers=U1,
+               json={"model": "doubao-seedream-5-0-260128", "prompt": "a cat", "size": "4K", "n": 2}).json()
+check("OpenAI 生图（方舟）返回 data[].url，4K 两张按 2×15×2 计费",
+      len(o["data"]) == 2 and o["data"][0]["url"].startswith("http") and bal(U1) == 5040)
+o = httpx.post(f"{B}/v1/images/generations", headers=U1,
+               json={"model": "qwen-image-3.0-pro", "prompt": "a fox", "size": "2048x2048"}).json()
+check("OpenAI 生图（百炼）2048x2048 归为 2K 档，25×1.5 计费", len(o["data"]) == 1 and bal(U1) == 5002)
+e = httpx.post(f"{B}/v1/images/generations", headers=U1, json={"model": "doubao-seedream-5-0-260128", "prompt": "refuse"})
+check("OpenAI 生图被拒：返回错误并退款", e.status_code == 400 and bal(U1) == 5002)
+
+# ---- OpenAI 兼容：视频（按秒×分辨率） ----
+v = httpx.post(f"{B}/v1/videos", headers=U1,
+               json={"model": "doubao-seedance-2-0", "prompt": "a dog", "seconds": 10, "size": "1920x1080"}).json()
+check("建视频任务：1080p×10 秒按 120×10 预扣", v["status"] == "queued" and v["cost"] == 1200 and bal(U1) == 3802)
+check("时长和分辨率按方舟参数写进了提示词",
+      httpx.get(f"{M}/_prompt/{v['id']}").json()["prompt"] == "a dog --resolution 1080p --duration 10")
+st = [httpx.get(f"{B}/v1/videos/{v['id']}", headers=U1).json() for _ in range(2)]
+check("查视频：in_progress → completed，带 video_url", st[0]["status"] == "in_progress"
+      and st[1]["status"] == "completed" and st[1]["video_url"].endswith(".mp4"))
+c = httpx.get(f"{B}/v1/videos/{v['id']}/content", headers=U1, follow_redirects=False)
+check("取视频文件：302 跳到上游地址", c.status_code == 302 and c.headers["location"].endswith(".mp4"))
+check("超过最大时长 400 且不扣费", httpx.post(f"{B}/v1/videos", headers=U1, json={"model": "doubao-seedance-2-0",
+      "prompt": "x", "seconds": 30}).status_code == 400 and bal(U1) == 3802)
+vf = httpx.post(f"{B}/v1/videos", headers=U1, json={"model": "doubao-seedance-2-0", "prompt": "fail"}).json()
+for _ in range(2):
+    sf = httpx.get(f"{B}/v1/videos/{vf['id']}", headers=U1).json()
+check("视频失败 → failed 并退款", sf["status"] == "failed" and bal(U1) == 3802)
+
+# ---- 渠道：失败自动切换 ----
+A = {"x-admin-token": "adm"}
+bad = httpx.post(f"{B}/v1/admin/channels", headers=A, json={"name": "bad", "upstream": "ark", "api_key": "bad",
+      "base_url": f"{M}/ark", "priority": 10}).json()["id"]
+flaky = httpx.post(f"{B}/v1/admin/channels", headers=A, json={"name": "flaky", "upstream": "ark", "api_key": "flaky",
+        "base_url": f"{M}/ark", "priority": 5}).json()["id"]
+U2 = new_user("lb@example.com")
+n0 = len(httpx.get(f"{M}/_seen").json()["keys"])
+o = httpx.post(f"{B}/v1/images/generations", headers=U2, json={"model": "doubao-seedream-5-0-260128", "prompt": "x"})
+seen = httpx.get(f"{M}/_seen").json()["keys"][n0:]
+check("高优先级渠道 401、次级 500，自动切到能用的渠道并成功", o.status_code == 200 and seen == ["bad", "flaky", "t"])
+chs = {c["id"]: c for c in httpx.get(f"{B}/v1/admin/channels", headers=A).json()["channels"]}
+check("出错的渠道进入冷却并记录错误", chs[bad]["fail_count"] == 1 and chs[bad]["cooldown_until"] > 0
+      and "401" in chs[bad]["last_error"])
+n0 = len(httpx.get(f"{M}/_seen").json()["keys"])
+httpx.post(f"{B}/v1/images/generations", headers=U2, json={"model": "doubao-seedream-5-0-260128", "prompt": "x"})
+check("冷却中的渠道被跳过", httpx.get(f"{M}/_seen").json()["keys"][n0:] == ["t"])
+check("测试渠道：失效密钥被识别", httpx.post(f"{B}/v1/admin/channels/{bad}/test", headers=A).json()["ok"] is False)
+for cid in (bad, flaky):
+    httpx.delete(f"{B}/v1/admin/channels/{cid}", headers=A)
+
+# ---- 渠道：负载均衡 + 异步任务回原渠道查询 ----
+for name, w in (("lb-a", 1), ("lb-b", 3)):
+    httpx.post(f"{B}/v1/admin/channels", headers=A, json={"name": name, "upstream": "ark", "api_key": name,
+               "base_url": f"{M}/ark", "priority": 20, "weight": w})
+U3 = new_user("lb2@example.com")
+n0 = len(httpx.get(f"{M}/_seen").json()["keys"])
+for _ in range(16):
+    httpx.post(f"{B}/v1/images/generations", headers=U3, json={"model": "doubao-seedream-5-0-260128", "prompt": "x"})
+used = httpx.get(f"{M}/_seen").json()["keys"][n0:]
+check(f"同优先级按权重分流（a={used.count('lb-a')} b={used.count('lb-b')}）",
+      used.count("lb-a") >= 1 and used.count("lb-b") > used.count("lb-a") and set(used) == {"lb-a", "lb-b"})
+U4 = new_user("lb3@example.com")
+vid = httpx.post(f"{B}/v1/videos", headers=U4, json={"model": "doubao-seedance-2-0", "prompt": "x"}).json()["id"]
+k_create = httpx.get(f"{M}/_seen").json()["keys"][-1]
+httpx.get(f"{B}/v1/videos/{vid}", headers=U4)
+check("异步任务用建任务时的同一个渠道查询", httpx.get(f"{M}/_seen").json()["keys"][-1] == k_create)
+
+# ---- 管理：改价格立即生效 ----
+httpx.put(f"{B}/v1/admin/models/doubao-seedream-5-0-260128", headers=H, json={"upstream": "ark", "kind": "image",
+          "pricing": {"per": "image", "base": 50, "default_tier": "2K", "tiers": {"1K": 1, "2K": 1, "4K": 2}}})
+U5 = new_user("price@example.com")
+httpx.post(f"{B}/v1/images/generations", headers=U5, json={"model": "doubao-seedream-5-0-260128", "prompt": "x"})
+check("管理员改价后按新价格扣费", bal(U5) == 5050)
+check("模型列表显示新价格", any(m["id"] == "doubao-seedream-5-0-260128" and m["price_text"].startswith("0.50")
+      for m in httpx.get(f"{B}/v1/models").json()["models"]))
+
+# ---- 支付（模拟） ----
+od = httpx.post(f"{B}/v1/pay/orders", headers=U5, json={"amount": 1000, "provider": "mock"}).json()
+sig = od["pay_url"].split("sig=")[1]
+check("伪造签名的回调被拒", httpx.post(f"{B}/v1/pay/webhook/mock", json={"order_id": od["order_id"], "sig": "x"}).status_code == 400)
+httpx.post(f"{B}/v1/pay/webhook/mock", json={"order_id": od["order_id"], "sig": sig})
+httpx.post(f"{B}/v1/pay/webhook/mock", json={"order_id": od["order_id"], "sig": sig})
+check("支付回调到账，重复回调不重复加钱", bal(U5) == 6050)
+check("模拟收银台页面能打开", httpx.get(od["pay_url"]).status_code == 200)
+
 sys.exit(0 if ok else 1)

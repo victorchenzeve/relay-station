@@ -50,7 +50,7 @@
 <body>
 <main>
   <h1>中转站测试页</h1>
-  <p class="sub">只在你自己电脑上运行。密钥只保存在本机中转站的内存里，关掉窗口就清空，不会写进任何文件，也不会发到别处。</p>
+  <p class="sub">只在你自己电脑上运行。密钥只存在你电脑上的 relay-test.db 里，下次启动测试页时自动删除，不会发到别处。</p>
 
   <section>
     <h2>1. 填上游密钥</h2>
@@ -134,7 +134,7 @@ async function init() {
     showStatus(upstreamStatus);
     models = (await api("GET", "/v1/models")).models;
     $("model").innerHTML = models.map(m =>
-      `<option value="${m.id}">${m.kind === "image" ? "图片" : "视频"} · ${m.id} · ${(m.price / 100).toFixed(2)} 元/${m.kind === "image" ? "张" : "条"}</option>`
+      `<option value="${m.id}">${m.kind === "image" ? "图片" : "视频"} · ${m.id} · ${m.price_text}</option>`
     ).join("");
     pickDefaultModel();
   } catch (e) { log("初始化失败：" + e.message, true); }
@@ -146,7 +146,7 @@ $("save").onclick = async () => {
     showStatus(upstreamStatus);
     pickDefaultModel();
     $("ark").value = ""; $("ds").value = "";
-    log("上游密钥已保存到本机中转站内存");
+    log("上游密钥已保存（下次启动自动删除）");
   } catch (e) { log("保存失败：" + e.message, true); }
 };
 
