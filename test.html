@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>中转站测试页</title>
+<style>
+  :root {
+    --bg: #f6f6f4; --card: #ffffff; --text: #1d1d1b; --muted: #6b6b66; --line: #e3e2dd;
+    --accent: #2f6f5e; --accent-text: #ffffff; --ok: #2f7a3e; --bad: #b3402e; --field: #fbfbfa;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161615; --card: #1f1f1d; --text: #ecebe6; --muted: #a09f98; --line: #34332f;
+      --accent: #6fb7a1; --accent-text: #10201b; --ok: #7cc48b; --bad: #e88a78; --field: #262624;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.6 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 28px 16px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 22px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px; margin-bottom: 16px; }
+  h2 { font-size: 16px; margin: 0 0 12px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+  input, select, textarea { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px;
+         background: var(--field); color: var(--text); font: inherit; }
+  textarea { min-height: 84px; resize: vertical; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .row > div { flex: 1 1 160px; }
+  button { margin-top: 14px; padding: 9px 18px; border: 0; border-radius: 8px; background: var(--accent);
+           color: var(--accent-text); font: inherit; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; font-size: 13px; }
+  .chip { padding: 2px 10px; border-radius: 999px; border: 1px solid var(--line); }
+  .chip.ok { color: var(--ok); border-color: currentColor; }
+  .chip.bad { color: var(--bad); border-color: currentColor; }
+  .hint { font-size: 13px; color: var(--muted); margin: 8px 0 0; }
+  #log { margin-top: 12px !important; font: 13px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; color: var(--muted);
+         max-height: 220px; overflow: auto; margin: 0; }
+  #results { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+  #results figure { margin: 0; }
+  #results img, #results video { width: 100%; border-radius: 8px; border: 1px solid var(--line); background: var(--field); }
+  #results figcaption { font-size: 13px; margin-top: 4px; }
+  #results a { color: var(--accent); }
+  .err { color: var(--bad); }
+</style>
+</head>
+<body>
+<main>
+  <h1>中转站测试页</h1>
+  <p class="sub">只在你自己电脑上运行。密钥只保存在本机中转站的内存里，关掉窗口就清空，不会写进任何文件，也不会发到别处。</p>
+
+  <section>
+    <h2>1. 填上游密钥</h2>
+    <label for="ark">火山方舟 API Key（Seedream 生图、Seedance 生视频）</label>
+    <input id="ark" type="password" autocomplete="off" placeholder="不测这家可以留空">
+    <label for="ds">阿里百炼 API Key（Qwen-Image）</label>
+    <input id="ds" type="password" autocomplete="off" placeholder="不测这家可以留空">
+    <button id="save">保存到本机中转站</button>
+    <div class="chips" id="status"></div>
+  </section>
+
+  <section>
+    <h2>2. 生成</h2>
+    <label for="model">模型</label>
+    <select id="model"></select>
+    <label for="prompt">提示词</label>
+    <textarea id="prompt">一只橘猫坐在窗台上看雪，柔和的晨光，胶片质感</textarea>
+    <div class="row">
+      <div><label for="n">张数（仅图片）</label><input id="n" type="number" min="1" max="4" value="1"></div>
+      <div><label for="size">尺寸（可空，如 2K 或 1024*1024）</label><input id="size" placeholder="用模型默认"></div>
+    </div>
+    <label for="ref">参考图（可选，用于改图或视频首帧）</label>
+    <input id="ref" type="file" accept="image/*">
+    <button id="go">开始生成</button>
+    <p class="hint">测试账号会自动开好，并给 100 元测试额度（只记在本机数据库里，不是真钱）。真实费用以你在方舟或百炼账户的扣费为准。如果上游报“模型不存在”或“未开通”，需要先在方舟或百炼控制台开通对应模型。</p>
+  </section>
+
+  <section>
+    <h2>3. 结果</h2>
+    <div id="results"></div>
+    <pre id="log"></pre>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let relayKey = null;
+let models = [];
+
+function log(msg, isErr) {
+  const line = `[${new Date().toLocaleTimeString()}] ${msg}\n`;
+  const el = $("log");
+  if (isErr) { const s = document.createElement("span"); s.className = "err"; s.textContent = line; el.prepend(s); }
+  else el.prepend(document.createTextNode(line));
+}
+
+async function api(method, path, body, extraHeaders) {
+  const headers = { "Content-Type": "application/json", ...(extraHeaders || {}) };
+  if (relayKey) headers.Authorization = "Bearer " + relayKey;
+  const r = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  const text = await r.text();
+  let data; try { data = JSON.parse(text); } catch { data = { raw: text }; }
+  if (r.status === 503) throw new Error("这家的上游密钥还没填，请先在第 1 步填好并保存");
+  if (!r.ok) throw new Error(`${r.status} ${JSON.stringify(data)}`);
+  return data;
+}
+
+function showStatus(s) {
+  const names = { ark: "火山方舟", dashscope: "阿里百炼" };
+  $("status").innerHTML = "";
+  for (const [k, v] of Object.entries(s)) {
+    const c = document.createElement("span");
+    c.className = "chip " + (v ? "ok" : "bad");
+    c.textContent = `${names[k] || k}：${v ? "已填" : "未填"}`;
+    $("status").appendChild(c);
+  }
+}
+
+async function init() {
+  try {
+    showStatus(await api("GET", "/v1/local/status"));
+    models = (await api("GET", "/v1/models")).models;
+    $("model").innerHTML = models.map(m =>
+      `<option value="${m.id}">${m.kind === "image" ? "图片" : "视频"} · ${m.id} · ${(m.price / 100).toFixed(2)} 元/${m.kind === "image" ? "张" : "条"}</option>`
+    ).join("");
+  } catch (e) { log("初始化失败：" + e.message, true); }
+}
+
+$("save").onclick = async () => {
+  try {
+    showStatus(await api("POST", "/v1/local/upstream", { ark_key: $("ark").value, dashscope_key: $("ds").value }));
+    $("ark").value = ""; $("ds").value = "";
+    log("上游密钥已保存到本机中转站内存");
+  } catch (e) { log("保存失败：" + e.message, true); }
+};
+
+function fileToDataUrl(file) {
+  return new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = bad; r.readAsDataURL(file); });
+}
+
+function addResult(url, kind, caption) {
+  const fig = document.createElement("figure");
+  const media = document.createElement(kind === "video" ? "video" : "img");
+  media.src = url; if (kind === "video") media.controls = true;
+  const cap = document.createElement("figcaption");
+  const a = document.createElement("a");
+  a.href = url; a.target = "_blank"; a.rel = "noopener"; a.textContent = "打开原文件（右键另存到本地）";
+  cap.append(caption + " · ", a);
+  fig.append(media, cap);
+  $("results").prepend(fig);
+}
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+async function pollArk(id) {
+  for (let i = 0; i < 240; i++) {
+    const s = await api("GET", `/ark/api/v3/contents/generations/tasks/${id}`);
+    if (s.status === "succeeded") return s;
+    if (["failed", "cancelled", "expired"].includes(s.status)) throw new Error("视频任务失败（已自动退款）：" + JSON.stringify(s.error || s.status));
+    log(`视频生成中（${s.status}）…`);
+    await sleep(5000);
+  }
+  throw new Error("等了 20 分钟还没好，可以稍后用任务号 " + id + " 再查");
+}
+
+$("go").onclick = async () => {
+  const m = models.find(x => x.id === $("model").value);
+  const prompt = $("prompt").value.trim();
+  if (!m || !prompt) return log("请选模型并填提示词", true);
+  $("go").disabled = true;
+  try {
+    if (!relayKey) {
+      relayKey = (await api("POST", "/v1/local/test-account")).api_key;
+      log("测试账号已就绪");
+    }
+    const n = Math.max(1, Math.min(4, parseInt($("n").value || "1", 10)));
+    const size = $("size").value.trim();
+    const ref = $("ref").files[0] ? await fileToDataUrl($("ref").files[0]) : null;
+    const t0 = Date.now();
+    log(`提交 ${m.id} …`);
+    let urls = [];
+    if (m.upstream === "ark" && m.kind === "image") {
+      const body = { model: m.id, prompt, n, ...(size ? { size } : {}), ...(ref ? { image: ref } : {}) };
+      const r = await api("POST", "/ark/api/v3/images/generations", body);
+      urls = (r.data || []).map(d => d.url).filter(Boolean);
+    } else if (m.upstream === "ark") {
+      const content = [{ type: "text", text: prompt }, ...(ref ? [{ type: "image_url", image_url: { url: ref } }] : [])];
+      const { id } = await api("POST", "/ark/api/v3/contents/generations/tasks", { model: m.id, content });
+      log("视频任务号：" + id);
+      const s = await pollArk(id);
+      urls = s.content && s.content.video_url ? [s.content.video_url] : [];
+    } else {
+      const parameters = { ...(size ? { size } : {}), ...(n > 1 ? { n } : {}) };
+      const content = [...(ref ? [{ image: ref }] : []), { text: prompt }];
+      const r = await api("POST", "/dashscope/api/v1/services/aigc/multimodal-generation/generation",
+        { model: m.id, input: { messages: [{ role: "user", content }] }, ...(Object.keys(parameters).length ? { parameters } : {}) });
+      urls = ((r.output || {}).choices || []).flatMap(c => ((c.message || {}).content || []).map(b => b.image)).filter(Boolean);
+      if (!urls.length) throw new Error("百炼没有返回图片（可能提示词被拒，已退款）：" + JSON.stringify(r).slice(0, 300));
+    }
+    const secs = ((Date.now() - t0) / 1000).toFixed(1);
+    urls.forEach((u, i) => addResult(u, m.kind, `${m.id} #${i + 1}`));
+    const me = await api("GET", "/v1/me");
+    log(`完成：${urls.length} 个文件，用时 ${secs}s，测试余额 ${(me.balance / 100).toFixed(2)} 元`);
+  } catch (e) {
+    log("出错：" + e.message, true);
+  } finally {
+    $("go").disabled = false;
+  }
+};
+
+init();
+</script>
+</body>
+</html>

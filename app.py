@@ -19,7 +19,7 @@ from pathlib import Path
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
 # ---------- 配置：平台自己的上游密钥，用户永远看不到 ----------
@@ -369,3 +369,52 @@ async def ds_task(task_id: str, u=Depends(current_user)):
 def _ds_images(body: dict) -> int:
     return sum(1 for ch in (body.get("output") or {}).get("choices") or []
                for b in (ch.get("message") or {}).get("content") or [] if b.get("image"))
+
+
+# ---------- 本地测试模式：只在 RELAY_LOCAL_TEST=1 且请求来自本机时开放 ----------
+# 测试页 /test 用它在运行时填入上游密钥（只放内存，不写文件，关掉服务就没了）并开一个带测试额度的账号。
+LOCAL_TEST = os.environ.get("RELAY_LOCAL_TEST") == "1"
+TEST_EMAIL = "local-test@localhost"
+
+
+def local_only(request: Request):
+    if not LOCAL_TEST or (request.client and request.client.host) not in ("127.0.0.1", "::1", "localhost"):
+        raise HTTPException(404, "not found")
+
+
+class UpstreamKeys(BaseModel):
+    ark_key: str = ""
+    dashscope_key: str = ""
+
+
+@app.get("/test", dependencies=[Depends(local_only)])
+def test_page():
+    return FileResponse(Path(__file__).with_name("test.html"))
+
+
+@app.get("/v1/local/status", dependencies=[Depends(local_only)])
+def local_status():
+    return {name: bool(u["key"]) for name, u in UPSTREAMS.items()}
+
+
+@app.post("/v1/local/upstream", dependencies=[Depends(local_only)])
+def local_set_upstream(body: UpstreamKeys):
+    if body.ark_key.strip():
+        UPSTREAMS["ark"]["key"] = body.ark_key.strip()
+    if body.dashscope_key.strip():
+        UPSTREAMS["dashscope"]["key"] = body.dashscope_key.strip()
+    return local_status()
+
+
+@app.post("/v1/local/test-account", dependencies=[Depends(local_only)])
+def local_test_account():
+    """每次调用都发一把新的测试密钥，并把测试账号余额补到 100 元。"""
+    with db() as c:
+        u = c.execute("SELECT id, balance FROM users WHERE email=?", (TEST_EMAIL,)).fetchone()
+        uid = u["id"] if u else c.execute("INSERT INTO users(email,balance,created) VALUES(?,0,?)",
+                                          (TEST_EMAIL, time.time())).lastrowid
+        bal = u["balance"] if u else 0
+        if bal < 10000:
+            _book(c, uid, 10000 - bal, "local test credit")
+        _, key = _new_key(c, uid, "local test page")
+    return {"api_key": key, "balance": 10000}
