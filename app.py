@@ -41,7 +41,10 @@ CATALOG = json.loads((Path(__file__).parent / "models.json").read_text(encoding=
 MODELS = {m["id"]: m for m in CATALOG["models"]}
 
 app = FastAPI(title="Relay", version="0.2")
-client = httpx.AsyncClient(timeout=httpx.Timeout(300, connect=10))
+# 上游是国内的方舟/百炼，默认直连，不走系统代理（本机开着 Clash 之类时，走代理会绕路甚至卡住）。
+# 部署环境确实需要代理才能出网时，设 RELAY_USE_PROXY=1。
+USE_PROXY = os.environ.get("RELAY_USE_PROXY") == "1"
+client = httpx.AsyncClient(timeout=httpx.Timeout(300, connect=10), trust_env=USE_PROXY)
 
 
 # ---------- 数据库 ----------
@@ -432,7 +435,7 @@ async def local_save(body: SaveReq):
     out.mkdir(exist_ok=True)
     stem = "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in body.stem)[:80]
     saved = []
-    async with httpx.AsyncClient(timeout=300, follow_redirects=True) as h:
+    async with httpx.AsyncClient(timeout=300, follow_redirects=True, trust_env=USE_PROXY) as h:
         for i, url in enumerate(body.urls):
             if not url.startswith(("https://", "http://")):
                 continue
