@@ -418,3 +418,30 @@ def local_test_account():
             _book(c, uid, 10000 - bal, "local test credit")
         _, key = _new_key(c, uid, "local test page")
     return {"api_key": key, "balance": 10000}
+
+
+class SaveReq(BaseModel):
+    urls: list[str]
+    stem: str = "result"
+
+
+@app.post("/v1/local/save", dependencies=[Depends(local_only)])
+async def local_save(body: SaveReq):
+    """测试页生成完后，把结果从上游 CDN 下载到本机 outputs/ 目录，返回保存路径。"""
+    out = Path(__file__).with_name("outputs")
+    out.mkdir(exist_ok=True)
+    stem = "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in body.stem)[:80]
+    saved = []
+    async with httpx.AsyncClient(timeout=300, follow_redirects=True) as h:
+        for i, url in enumerate(body.urls):
+            if not url.startswith(("https://", "http://")):
+                continue
+            r = await h.get(url)
+            r.raise_for_status()
+            ctype = r.headers.get("content-type", "").split(";")[0]
+            ext = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "video/mp4": ".mp4"}.get(ctype) \
+                or Path(url.split("?")[0]).suffix or ".bin"
+            p = out / f"{time.strftime('%Y%m%d-%H%M%S')}_{stem}_{i}{ext}"
+            p.write_bytes(r.content)
+            saved.append(str(p.resolve()))
+    return {"saved": saved}

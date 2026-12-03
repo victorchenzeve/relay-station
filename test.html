@@ -88,7 +88,16 @@
 <script>
 const $ = (id) => document.getElementById(id);
 let relayKey = null;
+let ticker = null;
 let models = [];
+let upstreamStatus = {};
+
+function pickDefaultModel() {
+  const cur = models.find(m => m.id === $("model").value);
+  if (cur && upstreamStatus[cur.upstream]) return;
+  const ok = models.find(m => upstreamStatus[m.upstream]);
+  if (ok) $("model").value = ok.id;
+}
 
 function log(msg, isErr) {
   const line = `[${new Date().toLocaleTimeString()}] ${msg}\n`;
@@ -121,17 +130,21 @@ function showStatus(s) {
 
 async function init() {
   try {
-    showStatus(await api("GET", "/v1/local/status"));
+    upstreamStatus = await api("GET", "/v1/local/status");
+    showStatus(upstreamStatus);
     models = (await api("GET", "/v1/models")).models;
     $("model").innerHTML = models.map(m =>
       `<option value="${m.id}">${m.kind === "image" ? "图片" : "视频"} · ${m.id} · ${(m.price / 100).toFixed(2)} 元/${m.kind === "image" ? "张" : "条"}</option>`
     ).join("");
+    pickDefaultModel();
   } catch (e) { log("初始化失败：" + e.message, true); }
 }
 
 $("save").onclick = async () => {
   try {
-    showStatus(await api("POST", "/v1/local/upstream", { ark_key: $("ark").value, dashscope_key: $("ds").value }));
+    upstreamStatus = await api("POST", "/v1/local/upstream", { ark_key: $("ark").value, dashscope_key: $("ds").value });
+    showStatus(upstreamStatus);
+    pickDefaultModel();
     $("ark").value = ""; $("ds").value = "";
     log("上游密钥已保存到本机中转站内存");
   } catch (e) { log("保存失败：" + e.message, true); }
@@ -180,7 +193,8 @@ $("go").onclick = async () => {
     const size = $("size").value.trim();
     const ref = $("ref").files[0] ? await fileToDataUrl($("ref").files[0]) : null;
     const t0 = Date.now();
-    log(`提交 ${m.id} …`);
+    log(`提交 ${m.id} …（图片一般 10–60 秒，视频几分钟）`);
+    ticker = setInterval(() => { $("go").textContent = `生成中… ${Math.round((Date.now() - t0) / 1000)}s`; }, 1000);
     let urls = [];
     if (m.upstream === "ark" && m.kind === "image") {
       const body = { model: m.id, prompt, n, ...(size ? { size } : {}), ...(ref ? { image: ref } : {}) };
@@ -204,9 +218,15 @@ $("go").onclick = async () => {
     urls.forEach((u, i) => addResult(u, m.kind, `${m.id} #${i + 1}`));
     const me = await api("GET", "/v1/me");
     log(`完成：${urls.length} 个文件，用时 ${secs}s，测试余额 ${(me.balance / 100).toFixed(2)} 元`);
+    try {
+      const { saved } = await api("POST", "/v1/local/save", { urls, stem: m.id });
+      log("已保存到本机：\n  " + saved.join("\n  "));
+    } catch (e) { log("下载到本机失败（页面上的结果仍可右键另存）：" + e.message, true); }
   } catch (e) {
     log("出错：" + e.message, true);
   } finally {
+    clearInterval(ticker);
+    $("go").textContent = "开始生成";
     $("go").disabled = false;
   }
 };
