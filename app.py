@@ -44,10 +44,14 @@ MODELS = {m["id"]: m for m in CATALOG["models"]}
 log = logging.getLogger("relay")
 if os.environ.get("RELAY_LOCAL_TEST") == "1":
     # 本地测试时把日志也写到 relay-test.log，方便排查（不记录密钥和请求体）
-    _fh = logging.FileHandler(Path(__file__).with_name("relay-test.log"), encoding="utf-8")
-    _fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
-    for _name in ("relay", "uvicorn.error", "uvicorn.access"):
-        logging.getLogger(_name).addHandler(_fh)
+    try:
+        _fh = logging.FileHandler(Path(__file__).with_name("relay-test.log"), encoding="utf-8")
+    except OSError:  # 日志文件被别的窗口占着（Windows 常见）时，不写文件日志，服务照常启动
+        _fh = None
+    if _fh:
+        _fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        for _name in ("relay", "uvicorn.error", "uvicorn.access"):
+            logging.getLogger(_name).addHandler(_fh)
     logging.getLogger("relay").setLevel(logging.INFO)
 
 app = FastAPI(title="Relay", version="0.2")
