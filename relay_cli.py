@@ -2,7 +2,7 @@
 
   relay setup --api-key sk-... [--base-url https://中转站]     保存到 ~/.relay/config.json
   relay models                                                 看能用的模型和价格
-  relay run <模型> --prompt "..." [--size 2K] [--n 2] [--image 参考图.png] [--out 目录] [--async]
+  relay run <模型> --prompt "..." [--size 2K] [--n 2] [--image 参考图.png] [--seconds 5 --resolution 720p] [--out 目录] [--async]
                                                                生成并下载到本地（默认 ./outputs）
   relay status <task_id> [--out 目录]                           查异步任务，完成就下载
   relay cancel <task_id>
@@ -129,8 +129,7 @@ def cmd_models(a):
     if a.json:
         return print(json.dumps(ms, ensure_ascii=False))
     for m in ms["models"]:
-        unit = "张" if m["kind"] == "image" else "条"
-        print(f"{m['kind']:5}  {m['id']:34}  {m['price'] / 100:.2f} 元/{unit}")
+        print(f"{m['kind']:5}  {m['id']:34}  {m['price_text']}")
 
 
 def cmd_run(a):
@@ -145,7 +144,8 @@ def cmd_run(a):
         r = rl.call("POST", "/ark/api/v3/images/generations", json=body)
         urls, rid = [d["url"] for d in r.get("data", []) if d.get("url")], f"img{int(time.time())}"
     elif m["upstream"] == "ark":
-        content = [{"type": "text", "text": a.prompt}] + [{"type": "image_url", "image_url": {"url": u}} for u in refs]
+        text = a.prompt + (f" --duration {a.seconds}" if a.seconds else "") + (f" --resolution {a.resolution}" if a.resolution else "")
+        content = [{"type": "text", "text": text}] + [{"type": "image_url", "image_url": {"url": u}} for u in refs]
         rid = rl.call("POST", "/ark/api/v3/contents/generations/tasks", json={"model": a.model, "content": content})["id"]
         if a.async_:
             return emit(a, {"task_id": rid}, f"已提交，任务号 {rid}\n之后运行：relay status {rid}")
@@ -214,6 +214,7 @@ def main(argv=None):
     r = sub.add_parser("run")
     r.add_argument("model"); r.add_argument("--prompt", required=True); r.add_argument("--size")
     r.add_argument("--n", type=int, default=1); r.add_argument("--image", action="append", default=[], help="参考图，可多次")
+    r.add_argument("--seconds", type=int, help="视频时长（秒）"); r.add_argument("--resolution", help="视频分辨率，如 720p")
     r.add_argument("--out", default="outputs"); r.add_argument("--async", dest="async_", action="store_true")
     r.set_defaults(f=cmd_run)
     st = sub.add_parser("status"); st.add_argument("task_id"); st.add_argument("--out", default="outputs"); st.set_defaults(f=cmd_status)

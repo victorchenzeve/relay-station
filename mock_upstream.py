@@ -7,7 +7,32 @@ from fastapi.responses import JSONResponse, Response
 
 app = FastAPI()
 BASE = "http://127.0.0.1:9100"
+seen_keys: list[str] = []
+
+
+@app.middleware("http")
+async def fake_auth(request: Request, call_next):
+    """密钥 bad → 401（失效），flaky → 500（上游故障），其余都当有效；记录每次用到的密钥，测试负载均衡用。"""
+    key = request.headers.get("authorization", "").removeprefix("Bearer ")
+    if request.url.path.startswith(("/ark", "/ds")):
+        seen_keys.append(key)
+        if key == "bad":
+            return JSONResponse({"error": {"code": "AuthenticationError"}}, 401)
+        if key == "flaky":
+            return JSONResponse({"error": {"code": "InternalServiceError"}}, 500)
+    return await call_next(request)
+
+
+@app.get("/_prompt/{tid}")
+def prompt_of(tid: str):
+    return {"prompt": tasks_meta.get(tid)}
+
+
+@app.get("/_seen")
+def seen():
+    return {"keys": seen_keys}
 tasks: dict[str, dict] = {}
+tasks_meta: dict[str, str] = {}
 PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"
                     "1f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082")
 
@@ -35,12 +60,15 @@ async def ark_task_create(req: Request):
     b = await req.json()
     tid = "cgt-" + uuid.uuid4().hex[:12]
     prompt = b["content"][0]["text"]
+    tasks_meta[tid] = prompt
     tasks[tid] = {"polls": 0, "fail": "fail" in prompt}
     return {"id": tid}
 
 
 @app.get("/ark/contents/generations/tasks/{tid}")
 def ark_task_get(tid: str):
+    if tid not in tasks:
+        return JSONResponse({"error": {"code": "ResourceNotFound"}}, 404)
     t = tasks[tid]
     t["polls"] += 1
     if t.get("cancelled"):
@@ -82,6 +110,8 @@ async def ds_gen(req: Request):
 
 @app.get("/ds/tasks/{tid}")
 def ds_task(tid: str):
+    if tid not in tasks:
+        return JSONResponse({"code": "InvalidParameter"}, 400)
     t = tasks[tid]
     t["polls"] += 1
     return {"output": {"task_status": "RUNNING"}} if t["polls"] < 2 else _ds_done(t["n"])

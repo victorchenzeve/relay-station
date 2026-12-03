@@ -1,82 +1,91 @@
-# 中转站 v0.2
+# 中转站 v0.3
 
-我们自己的轻量 API 中转站。用户在这里注册拿到 `sk-` 密钥，用它调图片/视频模型。平台用自己的上游密钥转发，按张/按任务计费，并按密钥限流。fal.ai 只是参考：密钥管理学的是 `fal keys`，命令行学的是 fal 的 `genmedia`。**不经过 fal，也不需要 fal 账号。**
+我们自己的轻量 API 中转站，结构和主流中转站（one-api、new-api 一类）一致：
 
-## 和 御(YU) 的关系：不改动御
+- 用户在网页控制台注册，拿到 `sk-` 密钥后调用接口。
+- 平台用自己的上游密钥（渠道）转发请求。
+- 调用时预扣费，上游失败、被拒、出图少于请求数或任务取消时自动退款，所有收支记流水。
+- 每个用户按分钟限流。
 
-规则：所有方案都不得修改你现有的御（zeve os）。所以：
+上游目前接火山方舟（Seedream 生图、Seedance 生视频）和阿里百炼（Qwen-Image）。设计上只参考了 fal.ai 的命令行，不经过 fal。**本项目不修改你现有的御（zeve os），只读取过它的接口格式做参考。**
 
-- 中转站是独立的服务，御的安装目录、配置文件、环境变量全部保持原样。
-- 用户调用中转站，靠的是本项目自带的命令行 `relay`，以及另一个线程正在做的本地 studio，不经过御。
-- 我只读取过 `F:\御ZEVE\YU` 的源码作参考，没有写入或改动过任何文件。
+## 功能一览
 
-接口仍然沿用火山方舟和阿里百炼的官方格式（路径、请求、返回都一致）。这只是为了让任何会说这两种格式的工具都能直接用，不代表要去改御的配置。生成的文件由 `relay` 或 studio 直接从上游 CDN 下载到本机，不经过中转站，也不上传到任何网页端。
-
-## 接口
-
-| 方法 | 路径 | 说明 |
+| 模块 | 说明 | 代码 |
 |---|---|---|
-| POST | `/v1/register` `{"email"}` | 注册，返回第一把密钥和赠送额度 |
-| GET | `/v1/me` | 余额（分） |
-| POST/GET/DELETE | `/v1/keys`、`/v1/keys/{id}` | 新建、列出、吊销密钥（仿 `fal keys create/list/revoke`） |
-| GET | `/v1/models` | 上架模型、种类、价格 |
-| GET | `/v1/jobs/{task_id}` | 查任务属于哪家、哪个模型、是否已结算 |
-| POST | `/v1/admin/topup` 请求头 `x-admin-token` | 管理员充值 |
-| POST | `/ark/api/v3/images/generations` | 方舟生图（同步），按实际出图张数计费 |
-| POST/GET/DELETE | `/ark/api/v3/contents/generations/tasks[/{id}]` | 方舟视频任务：创建时预扣，失败、取消、过期自动退款 |
-| POST | `/dashscope/api/v1/services/aigc/multimodal-generation/generation` | 百炼生图，支持 `X-DashScope-Async: enable` |
-| GET | `/dashscope/api/v1/tasks/{id}` | 百炼异步任务 |
+| 统一接口 | OpenAI 兼容：`POST /v1/images/generations`、`POST/GET/DELETE /v1/videos`、`GET /v1/videos/{id}/content`、`GET /v1/models` | `relay/main.py` |
+| 原生透传 | `/ark/api/v3/...`、`/dashscope/api/v1/...`，请求和返回格式与官方一致 | `relay/main.py` |
+| 渠道管理 | 同一上游或模型可以配多把密钥。优先级高的先用，同优先级按权重分流。遇到网络错误、429、5xx 或密钥失效时，冷却这个渠道并自动换下一个。异步任务一律回到建任务时的渠道查询 | `relay/channels.py` |
+| 计价 | 图片按“张数 × 分辨率档（1K/2K/4K）系数”计费，视频按“秒数 × 分辨率单价”计费。价格在后台改，立即生效 | `relay/pricing.py` |
+| 限流 | 默认存在内存里；设了 `REDIS_URL` 就存进 Redis，多个实例共享计数 | `relay/ratelimit.py` |
+| 在线支付 | 统一接口（下单、回调验签、只入账一次），目前只有“模拟支付”。真实支付商待定 | `relay/payments.py` |
+| 网页控制台 | `/console`。用户侧：注册登录、API 密钥、余额、收支明细、充值、接入说明。管理员侧：渠道（增删、启停、测试）、模型与价格、用户（充值、停用、设管理员）、统计 | `console.html` |
+| 命令行 | `relay_cli.py`（仿 genmedia），生成后下载到本地 | `relay_cli.py` |
+| 本地测试页 | `start_test.bat` → `/test`，只允许本机访问 | `test.html` |
 
-计费规则：每次调用都先原子扣费，扣完余额不会变成负数。上游报错、被拒（包括百炼返回 200 但结果为空的情况）、出图少于请求的张数、视频任务失败或取消，都会退回相应的钱。每个任务只结算一次，所有扣款和退款都记在 `ledger` 表里。
+第一个注册的账号自动成为管理员，也可以用环境变量 `ADMIN_EMAIL` 指定管理员邮箱。
 
-## 命令行 `relay`（仿 genmedia）
+## 调用示例
 
 ```bash
-python relay_cli.py setup --api-key sk-... --base-url https://<中转站>
-python relay_cli.py models
-python relay_cli.py run doubao-seedream-5-0-260128 --prompt "雪山湖泊日落" --n 2 --size 2K
-python relay_cli.py run doubao-seedance-2-0 --prompt "一只猫弹钢琴" --image 首帧.png   # 等待完成后下载 mp4
-python relay_cli.py run qwen-image-3.0-pro --prompt "..." --async  # 先拿任务号
-python relay_cli.py status <任务号>
-python relay_cli.py balance
-python relay_cli.py keys create --desc 笔记本 | keys list | keys revoke <key_id>
-python relay_cli.py --json run ...   # 机器可读输出，含 downloaded_files
+# 生图（OpenAI 格式）
+curl https://<中转站>/v1/images/generations -H "Authorization: Bearer sk-..." -H "Content-Type: application/json" \
+  -d '{"model":"doubao-seedream-5-0-260128","prompt":"雪山湖泊日落","n":1,"size":"2K"}'
+
+# 视频（异步）：先建任务，再查状态，完成后取文件
+curl https://<中转站>/v1/videos -H "Authorization: Bearer sk-..." -H "Content-Type: application/json" \
+  -d '{"model":"doubao-seedance-2-0","prompt":"一只猫弹钢琴","seconds":5,"size":"720p"}'
+curl https://<中转站>/v1/videos/<id> -H "Authorization: Bearer sk-..."
+curl -L https://<中转站>/v1/videos/<id>/content -H "Authorization: Bearer sk-..." -o out.mp4
 ```
 
-生成的文件**默认下载**到 `./outputs`（genmedia 默认不下载；我们的目标是保存到本地，所以默认下载），用 `--out` 可以改目录。
+扩展字段：生图请求可以带 `image`（参考图的 URL 或 data URL），用来改图；视频请求可以带 `input_reference`，作为首帧图。
 
-## 本地测试页（填真实密钥试一次）
-
-Windows 双击 `start_test.bat`（macOS/Linux 运行 `./start_test.sh`），会自动装依赖、启动中转站并打开 http://127.0.0.1:8000/test 。在页面上：
-
-1. 填火山方舟和/或阿里百炼的 API Key，点“保存到本机中转站”。
-2. 选模型（会自动选中已填密钥那家的模型）、写提示词，点“开始生成”。结果显示在页面上，同时自动下载到本目录的 `outputs/` 文件夹。
-
-说明：测试模式（`RELAY_LOCAL_TEST=1`）只接受本机访问。密钥只放在内存里，关掉窗口就清空，不写文件。测试账号会自动开好并带 100 元测试额度（只是本机数据库里的数字）。需要本机装有 Python 3.10 以上。
-
-## 运行服务端
+## 运行
 
 ```bash
 pip install -r requirements.txt
-UPSTREAM_ARK_KEY=平台的方舟密钥 UPSTREAM_DASHSCOPE_KEY=平台的百炼密钥 ADMIN_TOKEN=自己设一个 \
-  uvicorn app:app --port 8000
+ADMIN_TOKEN=自己设一个 uvicorn app:app --host 0.0.0.0 --port 8000
 ```
 
-离线测试（不需要任何真实密钥）：
+启动后打开 `/console` 注册第一个账号（它就是管理员），再到“渠道”页添加方舟或百炼的上游密钥。
+
+也可以先用环境变量 `UPSTREAM_ARK_KEY` 或 `UPSTREAM_DASHSCOPE_KEY` 给出密钥：第一次启动时会自动各建一个渠道。
+
+| 环境变量 | 作用 |
+|---|---|
+| `DB_PATH` | SQLite 文件位置，默认 `relay.db` |
+| `ADMIN_TOKEN` | 管理接口的备用口令，放在请求头 `x-admin-token` 里 |
+| `ADMIN_EMAIL` | 用这个邮箱注册的账号自动成为管理员 |
+| `SIGNUP_CREDITS` | 注册赠送额度（分），默认 100 |
+| `RATE_PER_MIN` | 每个用户每分钟最多几次生成，默认 20 |
+| `REDIS_URL` | 设了就用 Redis 限流（需要 `pip install redis`） |
+| `PAY_PROVIDERS` | 开通的支付方式，默认 `mock`。生产环境关掉 mock |
+| `RELAY_USE_PROXY` | 设为 1 时上游请求走系统代理（默认直连） |
+
+**多实例部署**：限流可以用 Redis 共享；数据库目前还是 SQLite，多实例时需要换成共享数据库（如 PostgreSQL），这一步还没做。
+
+## 本地测试页
+
+Windows 双击 `start_test.bat`（macOS/Linux 运行 `./start_test.sh`），会打开 http://127.0.0.1:8000/test 。在页面上填方舟或百炼的 API Key，就能直接生成，结果自动存到 `outputs/` 文件夹。
+
+测试页填的密钥只存在本机的 `relay-test.db` 里，下次启动时自动删除。测试模式只允许本机访问。控制台在 http://127.0.0.1:8000/console 。
+
+## 测试
 
 ```bash
 uvicorn mock_upstream:app --port 9100 &
 UPSTREAM_ARK_KEY=t UPSTREAM_DASHSCOPE_KEY=t ADMIN_TOKEN=adm \
 UPSTREAM_ARK_BASE=http://127.0.0.1:9100/ark UPSTREAM_DASHSCOPE_BASE=http://127.0.0.1:9100/ds \
   uvicorn app:app --port 8000 &
-python smoke_test.py      # 26 项，覆盖服务端和命令行
+python smoke_test.py            # 51 项：账户、计费、OpenAI 接口、渠道切换和负载均衡、支付、命令行
+python test_ratelimit_redis.py  # Redis 限流（需要 fakeredis）
 ```
 
-## 假设（待确认）
+## 还没做 / 待定
 
-1. 上游先接火山方舟和阿里百炼。其他供应商待定。
-2. `models.json` 里的价格是占位值，单位是分。图片按张收费，视频按任务收费，还没有按时长或分辨率区分。
-3. 注册只需要邮箱，不做邮箱验证，没有网页界面，也没有支付，目前靠管理员手动充值。
-4. 限流按每个密钥每分钟 20 次计数，数据存在内存里，服务重启后清零。只适合单机部署。
-5. 视频任务只有在有人查询状态时才会结算。如果用户提交后再也不查，这笔钱会一直处于预扣状态，以后需要加一个后台对账任务。
-6. 没有做内容审核，只依赖上游自己的审核。
+1. **真实支付商**：支付宝、微信支付、Stripe 选哪家待定。接口已经留好，加一个 Provider 类就能接上。
+2. **共享数据库**：多实例部署需要换 PostgreSQL。
+3. **价格**：`models.json` 里是占位值。首次启动时导入数据库，之后在后台改。
+4. **内容审核**：目前只依赖上游自己的审核。
+5. **视频统一接口**：目前只支持方舟的 Seedance。
