@@ -60,9 +60,22 @@ def book(c, user_id: int, delta: int, reason: str, model: str | None = None, cha
               (user_id, delta, reason, model, channel_id, time.time()))
 
 
+# 旧版本（v0.2）数据库缺的列：启动时自动补上，老数据照常可用
+MIGRATIONS = {
+    "users": {"password_hash": "TEXT", "role": "TEXT NOT NULL DEFAULT 'user'", "disabled": "INTEGER DEFAULT 0"},
+    "jobs": {"channel_id": "INTEGER"},
+    "ledger": {"model": "TEXT", "channel_id": "INTEGER"},
+}
+
+
 def init():
     with db() as c:
         c.executescript(SCHEMA)
+        for table, cols in MIGRATIONS.items():
+            have = {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
+            for col, decl in cols.items():
+                if col not in have:
+                    c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
         # 第一次启动：从 models.json 导入模型和价格
         if not c.execute("SELECT 1 FROM models LIMIT 1").fetchone():
             catalog = json.loads((ROOT / "models.json").read_text(encoding="utf-8"))

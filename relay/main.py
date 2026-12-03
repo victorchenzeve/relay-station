@@ -34,6 +34,7 @@ ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "").lower()
 SIGNUP_CREDITS = int(os.environ.get("SIGNUP_CREDITS", "100"))
 SESSION_DAYS = 7
 LOCAL_TEST = os.environ.get("RELAY_LOCAL_TEST") == "1"
+TEST_EMAIL = "local-test@localhost"
 
 log = logging.getLogger("relay")
 if LOCAL_TEST:
@@ -263,7 +264,8 @@ def register(body: SignUp):
         raise HTTPException(400, "密码至少 8 位")
     try:
         with db() as c:
-            first = not c.execute("SELECT 1 FROM users LIMIT 1").fetchone()
+            # 还没有管理员时，这个注册的人就是管理员（全新安装时就是第一个用户）
+            first = not c.execute("SELECT 1 FROM users WHERE role='admin' AND email!=?", (TEST_EMAIL,)).fetchone()
             role = "admin" if (first or (ADMIN_EMAIL and email == ADMIN_EMAIL)) else "user"
             uid = c.execute("INSERT INTO users(email,password_hash,role,balance,created) VALUES(?,?,?,0,?)",
                             (email, _password_hash(body.password) if body.password else None, role,
@@ -803,9 +805,6 @@ def console():
 
 
 # ======================= 本地测试模式（RELAY_LOCAL_TEST=1 且仅本机） =======================
-TEST_EMAIL = "local-test@localhost"
-
-
 def local_only(request: Request):
     if not LOCAL_TEST or (request.client and request.client.host) not in ("127.0.0.1", "::1", "localhost"):
         raise HTTPException(404, "not found")
@@ -847,7 +846,7 @@ def local_set_upstream(body: UpstreamKeys):
 def local_test_account():
     with db() as c:
         u = c.execute("SELECT id, balance FROM users WHERE email=?", (TEST_EMAIL,)).fetchone()
-        uid = u["id"] if u else c.execute("INSERT INTO users(email,role,balance,created) VALUES(?,'admin',0,?)",
+        uid = u["id"] if u else c.execute("INSERT INTO users(email,role,balance,created) VALUES(?,'user',0,?)",
                                           (TEST_EMAIL, time.time())).lastrowid
         bal = u["balance"] if u else 0
         if bal < 10000:
