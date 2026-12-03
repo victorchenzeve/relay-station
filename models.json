@@ -1,0 +1,12 @@
+{
+  "unit": "cents",
+  "note": "price 是占位值：图片按张，视频按任务。上线前按上游实际成本加价后再填。",
+  "models": [
+    {"id": "doubao-seedream-5-0-pro-260628", "upstream": "ark", "kind": "image", "price": 30},
+    {"id": "doubao-seedream-5-0-260128", "upstream": "ark", "kind": "image", "price": 15},
+    {"id": "doubao-seedream-4-5-251128", "upstream": "ark", "kind": "image", "price": 20},
+    {"id": "doubao-seedance-2-5-260628", "upstream": "ark", "kind": "video", "price": 400},
+    {"id": "doubao-seedance-2-0", "upstream": "ark", "kind": "video", "price": 300},
+    {"id": "qwen-image-3.0-pro", "upstream": "dashscope", "kind": "image", "price": 25}
+  ]
+}

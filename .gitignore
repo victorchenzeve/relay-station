@@ -1,4 +1,6 @@
-__pycache__/
 *.db
-outputs/
+*.log
 .env
+.venv/
+__pycache__/
+outputs/
