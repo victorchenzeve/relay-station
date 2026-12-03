@@ -8,6 +8,7 @@
 运行：UPSTREAM_ARK_KEY=... UPSTREAM_DASHSCOPE_KEY=... ADMIN_TOKEN=... uvicorn app:app --port 8000
 """
 import hashlib
+import logging
 import json
 import os
 import secrets
@@ -39,6 +40,15 @@ SIGNUP_CREDITS = int(os.environ.get("SIGNUP_CREDITS", "100"))  # 注册赠送额
 RATE_PER_MIN = int(os.environ.get("RATE_PER_MIN", "20"))
 CATALOG = json.loads((Path(__file__).parent / "models.json").read_text(encoding="utf-8"))
 MODELS = {m["id"]: m for m in CATALOG["models"]}
+
+log = logging.getLogger("relay")
+if os.environ.get("RELAY_LOCAL_TEST") == "1":
+    # 本地测试时把日志也写到 relay-test.log，方便排查（不记录密钥和请求体）
+    _fh = logging.FileHandler(Path(__file__).with_name("relay-test.log"), encoding="utf-8")
+    _fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    for _name in ("relay", "uvicorn.error", "uvicorn.access"):
+        logging.getLogger(_name).addHandler(_fh)
+    logging.getLogger("relay").setLevel(logging.INFO)
 
 app = FastAPI(title="Relay", version="0.2")
 # 上游是国内的方舟/百炼，默认直连，不走系统代理（本机开着 Clash 之类时，走代理会绕路甚至卡住）。
@@ -95,6 +105,22 @@ def charge(user_id: int, amount: int, reason: str):
                   (user_id, -amount, reason, time.time()))
 
 
+class charged:
+    """预扣之后如果中转站自己出了任何异常，自动退款再把错误抛出去，保证钱不会卡住。"""
+
+    def __init__(self, user_id: int, amount: int):
+        self.user_id, self.amount = user_id, amount
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is not None and not (exc_type is HTTPException and getattr(exc, "status_code", 0) == 402):
+            log.exception("request failed after charge; refunding %s", self.amount)
+            refund(self.user_id, self.amount, f"relay error {exc_type.__name__}")
+        return False
+
+
 def refund(user_id: int, amount: int, reason: str):
     if amount > 0:
         with db() as c:
@@ -145,10 +171,16 @@ def _up_headers(upstream: str, extra: dict | None = None) -> dict:
 
 
 async def _forward(method: str, upstream: str, path: str, *, json_body=None, headers=None) -> httpx.Response:
+    t0 = time.time()
     try:
-        return await client.request(method, UPSTREAMS[upstream]["base"] + path, json=json_body,
-                                    headers=_up_headers(upstream, headers))
+        r = await client.request(method, UPSTREAMS[upstream]["base"] + path, json=json_body,
+                                 headers=_up_headers(upstream, headers))
+        log.info("upstream %s %s %s -> %s in %.1fs", upstream, method, path, r.status_code, time.time() - t0)
+        if r.status_code >= 400:
+            log.warning("upstream error body: %s", r.text[:500])
+        return r
     except httpx.HTTPError as e:
+        log.warning("upstream %s %s %s failed after %.1fs: %r", upstream, method, path, time.time() - t0, e)
         # 不抛异常而是返回 502 响应，让调用方走“上游失败 → 退款”的同一条路
         return httpx.Response(502, json={"error": f"upstream unreachable: {e}"})
 
@@ -285,11 +317,12 @@ async def ark_image(request: Request, u=Depends(current_user)):
     price = m["price"]
     rate_limit(u["id"])
     charge(u["id"], price * n, f"ark image {m['id']} x{n}")
-    r = await _forward("POST", "ark", "/images/generations", json_body=body)
-    if r.status_code >= 400:
-        refund(u["id"], price * n, f"upstream {r.status_code}")
-        return _relay(r)
-    got = len((r.json() or {}).get("data") or [])
+    with charged(u["id"], price * n):
+        r = await _forward("POST", "ark", "/images/generations", json_body=body)
+        if r.status_code >= 400:
+            refund(u["id"], price * n, f"upstream {r.status_code}")
+            return _relay(r)
+        got = len((r.json() or {}).get("data") or [])
     refund(u["id"], price * (n - got), "fewer images than requested")  # 只为真正拿到的图付费
     return _relay(r)
 
@@ -300,8 +333,9 @@ async def ark_task_create(request: Request, u=Depends(current_user)):
     m = model_entry(body.get("model", ""), "ark")
     rate_limit(u["id"])
     charge(u["id"], m["price"], f"ark video {m['id']}")
-    r = await _forward("POST", "ark", "/contents/generations/tasks", json_body=body)
-    task_id = (r.json() or {}).get("id") if r.status_code < 400 else None
+    with charged(u["id"], m["price"]):
+        r = await _forward("POST", "ark", "/contents/generations/tasks", json_body=body)
+        task_id = (r.json() or {}).get("id") if r.status_code < 400 else None
     if not task_id:
         refund(u["id"], m["price"], f"upstream {r.status_code}")
         return _relay(r)
@@ -343,9 +377,10 @@ async def ds_generate(request: Request, u=Depends(current_user),
     rate_limit(u["id"])
     charge(u["id"], cost, f"dashscope image {m['id']} x{n}")
     is_async = x_dashscope_async.lower() == "enable"
-    r = await _forward("POST", "dashscope", _DS_PATH, json_body=body,
-                       headers={"X-DashScope-Async": "enable"} if is_async else None)
-    data = r.json() if r.status_code < 400 else {}
+    with charged(u["id"], cost):
+        r = await _forward("POST", "dashscope", _DS_PATH, json_body=body,
+                           headers={"X-DashScope-Async": "enable"} if is_async else None)
+        data = r.json() if r.status_code < 400 else {}
     if is_async:
         task_id = (data.get("output") or {}).get("task_id")
         if not task_id:
